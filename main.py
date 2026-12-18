@@ -48,6 +48,7 @@ class Plugin:
                 decky.logger.warning("Cannot read %s: %s", node, error)
                 continue
             self.nodes[fd] = node
+            decky.logger.info("Reading %s", node)
             self.loop.add_reader(fd, self.read, fd)
 
     def close(self, fd):
@@ -69,5 +70,6 @@ class Plugin:
                 continue
             down = bool(data[R4_BYTE] & R4_MASK)
             if down and not self.pressed:
+                decky.logger.info("R4 pressed (%s)", self.nodes.get(fd))
                 self.loop.create_task(decky.emit("r4"))
             self.pressed = down

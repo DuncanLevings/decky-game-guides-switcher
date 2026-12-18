@@ -1,7 +1,7 @@
 {
   "name": "game-guides-switcher",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && rollup -c",

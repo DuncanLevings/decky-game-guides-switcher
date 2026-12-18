@@ -6,14 +6,21 @@ import { ButtonItem, Navigation, PanelSection, PanelSectionRow } from '@decky/ui
 
 import { guideName, nextTarget, switchTargets, type RunningApp } from './windows';
 const raiseSuccess = 2; // ERaiseGameWindowResult.Success
-const gamepadUI = 4; // EUIMode.GamePad; Desktop Mode's client reports 7
+const desktopUI = 7; // EUIMode.Desktop: Desktop Mode's client, where the KWin script handles R4
 const notifyEvery = 5000;
+const callTimeout = 2000; // a Steam call that never settles must not block later presses
 
 let focused = 0; // from Steam's focus events, when they arrive
 let lastRaised = 0; // our own record, in case they don't
 let returnTo = 0;
 let busy = false;
 let lastNotice = 0;
+let lastR4 = ''; // shown in the panel: what the last press saw and did
+
+function record(text: string) {
+  lastR4 = new Date().toLocaleTimeString() + ' ' + text;
+  console.log('[Game Guides Switcher]', lastR4);
+}
 
 const runningApps = (): RunningApp[] => window.SteamUIStore?.RunningApps ?? [];
 const currentApp = () => focused || lastRaised;
@@ -24,10 +31,15 @@ function notify(body: string) {
   toaster.toast({ title: guideName, body });
 }
 
+/** Settles with the call's value, or 'timeout' if Steam never answers. */
+function settle<T>(call: Promise<T>) {
+  return Promise.race([call, new Promise<'timeout'>(done => setTimeout(() => done('timeout'), callTimeout))]);
+}
+
 /** Raises a running window. Returns an error message, or '' on success. */
 async function raise(id: number) {
   try {
-    const result = await window.SteamClient.Apps.RaiseWindowForGame(id);
+    const result = await settle(window.SteamClient.Apps.RaiseWindowForGame(id));
     if (result !== raiseSuccess) return `Steam could not raise the window (result ${result}). Use the Steam menu.`;
     lastRaised = id;
     return '';
@@ -40,11 +52,18 @@ async function toggle() {
   if (busy) return;
   busy = true;
   try {
-    if (await window.SteamClient.UI.GetUIMode() !== gamepadUI) return;
-    const step = nextTarget(switchTargets(runningApps()), currentApp(), returnTo);
-    if (typeof step === 'string') return notify(step);
+    const mode = await settle(window.SteamClient.UI.GetUIMode());
+    const apps = runningApps();
+    const seen = `mode ${mode}, focused ${focused || '?'}, last raised ${lastRaised || '-'}, running ${apps.map(app => app.appid).join('/') || 'none'}`;
+    if (mode === desktopUI) return record(seen + ': ignored outside Gaming Mode.');
+    const step = nextTarget(switchTargets(apps), currentApp(), returnTo);
+    if (typeof step === 'string') {
+      record(seen + ': ' + step);
+      return notify(step);
+    }
     if (step.remember) returnTo = currentApp();
     const error = await raise(step.target);
+    record(seen + `: raised ${step.target}: ${error || 'ok'}`);
     if (error) notify(error);
   } finally {
     busy = false;
@@ -54,8 +73,9 @@ async function toggle() {
 function Switcher() {
   const [apps, setApps] = useState(runningApps);
   const [error, setError] = useState('');
+  const [last, setLast] = useState(lastR4);
   useEffect(() => {
-    const timer = setInterval(() => setApps(runningApps()), 1000);
+    const timer = setInterval(() => { setApps(runningApps()); setLast(lastR4); }, 1000);
     return () => clearInterval(timer);
   }, []);
   const { guides, games } = switchTargets(apps);
@@ -82,6 +102,7 @@ function Switcher() {
         {guides.length === 0 && ' No guide found: name the shortcut "Game Guides".'}
         {` Focused: ${currentApp() || 'unknown'}.`}
       </PanelSectionRow>
+      <PanelSectionRow>{last ? 'Last R4: ' + last : 'No R4 press seen since Steam started.'}</PanelSectionRow>
       {error && <PanelSectionRow>{error}</PanelSectionRow>}
     </PanelSection>
   );
