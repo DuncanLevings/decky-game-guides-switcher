@@ -22,12 +22,12 @@ To update, install from the same URL again.
 2. Start a game. If Steam asks to quit the running app, cancel.
 3. Press **R4** to show the guide. Press it again to return to the game.
 
-Quick Access → Game Guides Switcher offers the same switch by hand. If the guide isn't running, R4 shows a notification instead.
+R4 only acts in Gaming Mode; Desktop Mode has its own toggle. The plugin finds the guide in Steam's list of running apps by the shortcut name **Game Guides**. If R4 says the guide isn't running, open Quick Access → Game Guides Switcher: it lists the apps Steam reports, with buttons to switch by hand. Notifications repeat at most every 5 seconds.
 
 ## How it works
 
 - Steam no longer passes button presses to plugins while a game is in front. The Python backend (`main.py`) therefore reads the built-in controller's HID reports (vendor 28DE, product 1205) **read-only**, as the `deck` user, without root. R4 is byte 13, mask 0x04, of a state report (type 0x09), matching SDL's `STEAMDECK_HBUTTON_R4`.
-- On an R4 press it sends an event to the frontend, which calls Steam's `RaiseWindowForGame` for the guide, or for the game it came from.
+- On an R4 press it sends an event to the frontend, which looks up the running apps (`SteamUIStore.RunningApps`) and calls Steam's `RaiseWindowForGame` for the guide, or for the game it came from.
 - These are undocumented Steam client functions. A Steam client update can break the plugin.
 - The plugin stores nothing. Guide progress stays in the guide app.
 

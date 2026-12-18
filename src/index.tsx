@@ -1,77 +1,87 @@
-// R4 shows the running guide or returns to the game it came from. The Quick Access panel
-// offers the same switch by hand. No browser or save data of its own.
-import { useState, useSyncExternalStore } from 'react';
+// R4 shows the running guide or returns to the game it came from, in Gaming Mode only
+// (Desktop Mode has its own KWin toggle). No browser or save data of its own.
+import { useEffect, useState } from 'react';
 import { addEventListener, definePlugin, removeEventListener, toaster } from '@decky/api';
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow } from '@decky/ui';
 
-import { guideName, nextTarget, switchTargets } from './windows';
-const raiseSuccess = 2; // @decky/ui ERaiseGameWindowResult.Success
-const listeners = new Set<() => void>();
-let focusable: number[] = [];
-let focused = 0;
+import { guideName, nextTarget, switchTargets, type RunningApp } from './windows';
+const raiseSuccess = 2; // ERaiseGameWindowResult.Success
+const gamepadUI = 4; // EUIMode.GamePad; Desktop Mode's client reports 7
+const notifyEvery = 5000;
+
+let focused = 0; // from Steam's focus events, when they arrive
+let lastRaised = 0; // our own record, in case they don't
 let returnTo = 0;
 let busy = false;
+let lastNotice = 0;
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-const lookup = (id: number) => window.appStore?.GetAppOverviewByAppID?.(id);
+const runningApps = (): RunningApp[] => window.SteamUIStore?.RunningApps ?? [];
+const currentApp = () => focused || lastRaised;
 
 function notify(body: string) {
+  if (Date.now() - lastNotice < notifyEvery) return;
+  lastNotice = Date.now();
   toaster.toast({ title: guideName, body });
 }
 
 /** Raises a running window. Returns an error message, or '' on success. */
 async function raise(id: number) {
-  if (busy) return '';
-  busy = true;
   try {
     const result = await window.SteamClient.Apps.RaiseWindowForGame(id);
-    return result === raiseSuccess ? '' : 'Steam could not raise the window. Switch through the Steam menu.';
+    if (result !== raiseSuccess) return `Steam could not raise the window (result ${result}). Use the Steam menu.`;
+    lastRaised = id;
+    return '';
   } catch {
     return 'Window switching is unavailable on this client. Use the Steam menu.';
+  }
+}
+
+async function toggle() {
+  if (busy) return;
+  busy = true;
+  try {
+    if (await window.SteamClient.UI.GetUIMode() !== gamepadUI) return;
+    const step = nextTarget(switchTargets(runningApps()), currentApp(), returnTo);
+    if (typeof step === 'string') return notify(step);
+    if (step.remember) returnTo = currentApp();
+    const error = await raise(step.target);
+    if (error) notify(error);
   } finally {
     busy = false;
   }
 }
 
-async function toggle() {
-  const step = nextTarget(switchTargets(focusable, lookup), focused, returnTo);
-  if (typeof step === 'string') return notify(step);
-  if (step.remember) returnTo = focused;
-  const error = await raise(step.target);
-  if (error) notify(error);
-}
-
 function Switcher() {
-  const ids = useSyncExternalStore(subscribe, () => focusable);
+  const [apps, setApps] = useState(runningApps);
   const [error, setError] = useState('');
-  const { guides, games } = switchTargets(ids, lookup);
+  useEffect(() => {
+    const timer = setInterval(() => setApps(runningApps()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const { guides, games } = switchTargets(apps);
 
   async function choose(id: number) {
-    if (id === guides[0]?.appid && focused !== id) returnTo = focused;
+    if (id === guides[0]?.appid && currentApp() !== id) returnTo = currentApp();
     const message = await raise(id);
     if (message) setError(message);
     else Navigation.CloseSideMenus();
   }
 
   return (
-    <PanelSection title="Running windows">
+    <PanelSection title="Running apps">
       <PanelSectionRow>Press R4 to show or hide the guide.</PanelSectionRow>
-      {guides.length === 1 ? [guides[0], ...games].map(app => app && (
+      {guides.length === 1 && [guides[0], ...games].map(app => (
         <PanelSectionRow key={app.appid}>
           <ButtonItem layout="below" onClick={() => void choose(app.appid)}>
-            {app.display_name === guideName ? 'Show guide' : 'Return to ' + app.display_name}
+            {app === guides[0] ? 'Show guide' : 'Return to ' + app.display_name}
           </ButtonItem>
         </PanelSectionRow>
-      )) : (
-        <PanelSectionRow>
-          {guides.length > 1 ? 'Multiple guides found. Keep one shortcut running.' :
-            'Start the Game Guides shortcut and a game, then switch once through Steam. If no windows appear, use the Steam menu.'}
-        </PanelSectionRow>
-      )}
+      ))}
+      <PanelSectionRow>
+        {apps.length ? 'Steam reports: ' + apps.map(app => `${app.display_name} (${app.appid})`).join(', ') + '.' : 'Steam reports no running apps.'}
+        {guides.length === 0 && ' No guide found: name the shortcut "Game Guides".'}
+        {` Focused: ${currentApp() || 'unknown'}.`}
+      </PanelSectionRow>
       {error && <PanelSectionRow>{error}</PanelSectionRow>}
     </PanelSection>
   );
@@ -80,9 +90,6 @@ function Switcher() {
 export default definePlugin(() => {
   const subscription = window.SteamClient?.System?.UI?.RegisterForFocusChangeEvents?.(event => {
     focused = event?.focusedApp?.appid ?? 0;
-    if (!Array.isArray(event?.rgFocusable)) return;
-    focusable = event.rgFocusable.map(w => w.appid);
-    for (const listener of listeners) listener();
   });
   const onR4 = addEventListener('r4', () => void toggle());
   return {
@@ -95,8 +102,6 @@ export default definePlugin(() => {
     onDismount() {
       subscription?.unregister();
       removeEventListener('r4', onR4);
-      listeners.clear();
-      focusable = [];
     },
   };
 });
