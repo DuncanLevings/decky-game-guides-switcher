@@ -12,6 +12,7 @@ const kwin = zipSync({
 const decky = zipSync({
   'Game Guides Switcher/plugin.json': read('decky/plugin.json'),
   'Game Guides Switcher/package.json': read('decky/package.json'),
+  'Game Guides Switcher/main.py': read('decky/main.py'),
   'Game Guides Switcher/dist/index.js': read('decky/dist/index.js'),
 });
 const packages = { 'GameGuides.kwinscript': kwin, 'GameGuidesSwitcher.zip': decky };
