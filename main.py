@@ -2,7 +2,8 @@
 # Steam no longer passes button presses to plugins outside its own menus, so this reads
 # the built-in controller's HID reports directly: read-only, as the deck user, no root.
 # Desktop Mode: R4 runs the KWin script's shortcut over D-Bus.
-# Gaming Mode: the frontend names the guide; this asks gamescope to show its window.
+# Gaming Mode: the frontend names the guide; this reorders Steam's app list for gamescope,
+# the same list the Steam menu writes, so Steam also moves controller input to the guide.
 import asyncio
 import glob
 import os
@@ -14,16 +15,17 @@ DECK_CONTROLLER = re.compile(r"^HID_ID=0003:000028DE:00001205$", re.M | re.I)
 STATE_REPORT = 0x09  # byte 2 of a controller state report
 R4_BYTE, R4_MASK = 13, 0x04  # SDL STEAMDECK_HBUTTON_R4 (0x400 in the high button word)
 RESCAN_SECONDS = 5
+PRESS_GUARD_SECONDS = 0.3  # one toggle per press, even if a report repeats
 COMMAND_SECONDS = 2
 SESSION_KEYS = ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 KWIN_TOGGLE = [
     "dbus-send", "--session", "--print-reply", "--dest=org.kde.kglobalaccel", "/component/kwin",
     "org.kde.kglobalaccel.Component.invokeShortcut", "string:GameGuidesToggle",
 ]
-# Gamescope shows this window above its usual choice while it is non-zero (steamcompmgr.cpp).
-BASELAYER_WINDOW = "GAMESCOPECTRL_BASELAYER_WINDOW"
-FOCUSABLE_WINDOWS = "GAMESCOPE_FOCUSABLE_WINDOWS"  # triplets: window, appid, pid
-STEAM_FOCUS = "GAMESCOPECTRL_BASELAYER_APPID"  # Steam's own choice, written when it switches
+# gamescope (steamcompmgr.cpp): Steam writes the app order, gamescope reports the focused app.
+STEAM_ORDER = "GAMESCOPECTRL_BASELAYER_APPID"  # 32-bit list, first focusable app wins
+FOCUSED_APP = "GAMESCOPE_FOCUSED_APP"
+BASELAYER_WINDOW = "GAMESCOPECTRL_BASELAYER_WINDOW"  # set by v0.4.0; cleared at start
 
 
 def session_env():
@@ -63,61 +65,43 @@ def set_root(atom, value):
     return run("xprop", "-root", "-f", atom, "32c", "-set", atom, str(value))
 
 
+async def read_root(atom):
+    """A root window property as a list of numbers; empty if unset or unreadable."""
+    _, out = await run("xprop", "-root", atom)
+    return [int(n) for n in re.findall(r"\d+", out.partition("=")[2])]
+
+
+def reorder(order, guide, focused):
+    """Steam's app order with the guide first, or, while the guide has focus, last."""
+    others = [appid for appid in order if appid != guide]
+    return others + [guide] if focused == guide else [guide] + others
+
+
 class Plugin:
     async def _main(self):
         self.loop = asyncio.get_running_loop()
         self.nodes = {}
         self.pressed = False
-        self.pinned = 0  # the guide window we asked gamescope to show
-        self.steam_choice = ""  # Steam's latest app order, from follow_steam
-        self.choice_at_pin = ""
-        await set_root(BASELAYER_WINDOW, 0)  # clear a pin left by an earlier run
-        self.tasks = [self.loop.create_task(self.watch()), self.loop.create_task(self.follow_steam())]
+        self.last_press = 0.0
+        await set_root(BASELAYER_WINDOW, 0)  # release a window pinned by v0.4.0
+        self.task = self.loop.create_task(self.watch())
 
     async def _unload(self):
-        for task in self.tasks:
-            task.cancel()
+        self.task.cancel()
         for fd in list(self.nodes):
             self.close(fd)
-        if self.pinned:
-            await set_root(BASELAYER_WINDOW, 0)
 
     async def toggle_guide(self, guide_appid):
         """Gaming Mode, called by the frontend. Returns what happened, for its panel."""
-        if self.pinned:
-            self.pinned = 0
-            code, out = await set_root(BASELAYER_WINDOW, 0)
-            return "returned to the game" if code == 0 else "could not release the guide: " + out
-        code, out = await run("xprop", "-root", FOCUSABLE_WINDOWS)
-        numbers = [int(n) for n in re.findall(r"\d+", out.partition("=")[2])]
-        triplets = [numbers[i:i + 3] for i in range(0, len(numbers) - 2, 3)]
-        windows = [window for window, appid, _ in triplets if appid == int(guide_appid)]
-        if not windows:
-            return f"no window for the guide ({guide_appid}); gamescope lists {triplets or out}"
-        code, out = await set_root(BASELAYER_WINDOW, windows[0])
+        guide = int(guide_appid)
+        focused = (await read_root(FOCUSED_APP) or [0])[0]
+        order = await read_root(STEAM_ORDER)
+        new = reorder(order, guide, focused)
+        code, out = await set_root(STEAM_ORDER, ", ".join(map(str, new)))
         if code != 0:
-            return "could not show the guide: " + out
-        self.pinned = windows[0]
-        self.choice_at_pin = self.steam_choice
-        return f"showed the guide (window {windows[0]}; Steam order {self.steam_choice or 'unknown'})"
-
-    async def follow_steam(self):
-        # When Steam switches apps itself (Steam menu, a launch), stop holding the guide in front.
-        while True:
-            try:
-                process = await asyncio.create_subprocess_exec(
-                    "xprop", "-root", "-spy", STEAM_FOCUS, env=session_env(),
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-                async for line in process.stdout:
-                    self.steam_choice = line.decode(errors="ignore").partition("=")[2].strip()
-                    if self.pinned and self.steam_choice != self.choice_at_pin:
-                        decky.logger.info("Steam switched to %s; releasing the guide", self.steam_choice)
-                        self.pinned = 0
-                        await set_root(BASELAYER_WINDOW, 0)
-                await process.wait()
-            except OSError:
-                pass
-            await asyncio.sleep(RESCAN_SECONDS)
+            return "could not switch: " + out
+        action = "returned to the game" if focused == guide else "showed the guide"
+        return f"{action} (focused {focused}, order {order} -> {new})"
 
     async def on_r4(self):
         # Desktop Mode: KWin answers and shows or hides the guide. Gaming Mode has no KWin.
@@ -170,7 +154,8 @@ class Plugin:
             if len(data) < 16 or data[2] != STATE_REPORT:
                 continue
             down = bool(data[R4_BYTE] & R4_MASK)
-            if down and not self.pressed:
+            if down and not self.pressed and self.loop.time() - self.last_press >= PRESS_GUARD_SECONDS:
+                self.last_press = self.loop.time()
                 decky.logger.info("R4 pressed (%s)", self.nodes.get(fd))
                 self.loop.create_task(self.on_r4())
             self.pressed = down
