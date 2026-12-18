@@ -1,13 +1,14 @@
 {
   "name": "game-guides-switcher",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && rollup -c",
     "package": "node package.mjs",
     "release": "npm run build && npm run package",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "test:backend": "python3 -m unittest discover -s tests -p \"test_*.py\""
   },
   "dependencies": {
     "@decky/api": "^1.1.3",

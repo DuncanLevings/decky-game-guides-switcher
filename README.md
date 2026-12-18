@@ -1,6 +1,6 @@
 # Game Guides Switcher
 
-A [Decky Loader](https://decky.xyz) plugin for the Steam Deck. In Gaming Mode, **R4** shows the [Game Guides](https://duncanlevings.github.io/steam-deck-game-guides/) app over the game you are playing, and pressing R4 again returns you to that game.
+A [Decky Loader](https://decky.xyz) plugin for the Steam Deck. **R4** shows the [Game Guides](https://duncanlevings.github.io/steam-deck-game-guides/) app over the game you are playing, and pressing R4 again returns you to the game. It works in Gaming Mode and Desktop Mode.
 
 ## Install
 
@@ -18,17 +18,19 @@ To update, install from the same URL again.
 
 ## Use
 
-1. In Gaming Mode, start the **Game Guides** non-Steam shortcut (see the guide repo's `deck/README.md`). Keep it running.
-2. Start a game. If Steam asks to quit the running app, cancel.
+1. Start the **Game Guides** shortcut (see the guide repo's `deck/README.md`) and keep it running. In Desktop Mode, also install its KWin script.
+2. Start a game. In Gaming Mode, if Steam asks to quit the running app, cancel.
 3. Press **R4** to show the guide. Press it again to return to the game.
+4. Leave R4 unbound in every Steam Input layout, or each press acts twice.
 
-R4 only acts in Gaming Mode; Desktop Mode has its own toggle. The plugin finds the guide in Steam's list of running apps by the shortcut name **Game Guides**. If R4 says the guide isn't running, open Quick Access → Game Guides Switcher: it lists the apps Steam reports, with buttons to switch by hand. Notifications repeat at most every 5 seconds.
+Quick Access → Game Guides Switcher lists the apps Steam reports, has a **Show or hide guide** button, and shows what the last R4 press did. Notifications repeat at most every 5 seconds.
 
 ## How it works
 
 - Steam no longer passes button presses to plugins while a game is in front. The Python backend (`main.py`) therefore reads the built-in controller's HID reports (vendor 28DE, product 1205) **read-only**, as the `deck` user, without root. R4 is byte 13, mask 0x04, of a state report (type 0x09), matching SDL's `STEAMDECK_HBUTTON_R4`.
-- On an R4 press it sends an event to the frontend, which looks up the running apps (`SteamUIStore.RunningApps`) and calls Steam's `RaiseWindowForGame` for the guide, or for the game it came from.
-- These are undocumented Steam client functions. A Steam client update can break the plugin.
+- **Desktop Mode:** each press runs the KWin script's **Game Guides: Show or hide** action over D-Bus (`org.kde.kglobalaccel` → `invokeShortcut GameGuidesToggle`).
+- **Gaming Mode:** the frontend finds the guide in `SteamUIStore.RunningApps` by its name and calls the backend. The backend looks up the guide's window in gamescope's `GAMESCOPE_FOCUSABLE_WINDOWS` and sets `GAMESCOPECTRL_BASELAYER_WINDOW` on the root window, so gamescope shows it above the game. The next press sets it back to 0. If Steam switches apps itself (its menu, a launch), the plugin lets go. Steam's `RaiseWindowForGame` never answered for the shortcut on a Deck, so it is not used. The approach follows [DiscordDeck](https://github.com/Lexodeus/DiscordDeck).
+- These are undocumented Steam and gamescope interfaces. An update can break the plugin.
 - The plugin stores nothing. Guide progress stays in the guide app.
 
 ## Build
@@ -36,6 +38,7 @@ R4 only acts in Gaming Mode; Desktop Mode has its own toggle. The plugin finds t
 ```bash
 npm install
 npm test
+npm run test:backend   # Python; on Windows: py -3 -m unittest discover -s tests -p "test_*.py"
 npm run release   # writes out/game-guides-switcher.zip
 ```
 
