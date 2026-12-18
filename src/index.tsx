@@ -2,12 +2,14 @@
 // window. Desktop Mode is handled entirely in the backend through KWin. No save data.
 import { useEffect, useState } from 'react';
 import { addEventListener, callable, definePlugin, removeEventListener, toaster } from '@decky/api';
-import { ButtonItem, PanelSection, PanelSectionRow } from '@decky/ui';
+import { ButtonItem, PanelSection, PanelSectionRow, ToggleField } from '@decky/ui';
 
 import { guideName, switchTargets, type RunningApp } from './windows';
 const desktopUI = 7; // EUIMode.Desktop: Desktop Mode's client, where the backend uses KWin
 const notifyEvery = 5000;
 const toggleGuide = callable<[guideAppid: number], string>('toggle_guide');
+const getPause = callable<[], boolean>('get_pause');
+const setPause = callable<[enabled: boolean], boolean>('set_pause');
 
 let busy = false;
 let lastNotice = 0;
@@ -52,6 +54,8 @@ async function toggle() {
 function Switcher() {
   const [apps, setApps] = useState(runningApps);
   const [last, setLast] = useState(lastR4);
+  const [pause, setPauseState] = useState(true);
+  useEffect(() => { void getPause().then(setPauseState); }, []);
   useEffect(() => {
     const timer = setInterval(() => { setApps(runningApps()); setLast(lastR4); }, 1000);
     return () => clearInterval(timer);
@@ -66,6 +70,14 @@ function Switcher() {
           <ButtonItem layout="below" onClick={() => void toggle()}>Show or hide guide</ButtonItem>
         </PanelSectionRow>
       )}
+      <PanelSectionRow>
+        <ToggleField
+          label="Pause the game while the guide is up"
+          description="Stops the game reacting to buttons. It resumes on the next R4 press or any other switch."
+          checked={pause}
+          onChange={enabled => void setPause(enabled).then(setPauseState)}
+        />
+      </PanelSectionRow>
       <PanelSectionRow>
         {apps.length ? 'Steam reports: ' + apps.map(app => `${app.display_name} (${app.appid})`).join(', ') + '.' : 'Steam reports no running apps.'}
         {guides.length === 0 && ' No guide found: name the shortcut "Game Guides".'}
